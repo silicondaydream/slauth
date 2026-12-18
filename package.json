@@ -92,9 +92,9 @@
     "release:check": "vitest run && tsc -p tsconfig.json && node test/smoke.mjs && node scripts/release-notes.mjs > /dev/null && npm pack --dry-run"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
+    "@electric-sql/pglite": "^0.6.3",
     "@libsql/client": "^0.18.0",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "jsqr": "^1.4.0",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
