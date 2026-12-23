@@ -1,6 +1,6 @@
 {
   "name": "slauthjs",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Open-source auth you own: email codes, passkeys, \"Sign in with GitHub/Google\", passwords, two-factor, sessions, organizations and JWTs. Your database, zero dependencies. Runs on Workers, Bun, Deno and Node.",
   "license": "MIT",
   "type": "module",

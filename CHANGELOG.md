@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (2.1)
+## 2.1.0
 
 ### Security
 
@@ -64,6 +64,8 @@ From a review of all of `src/`. **Please upgrade**: 2.0.0 has every one of these
 
 ### Changed
 
+- `<slauth-account>` without a bundler needs `device.js` next to it, or it won't load, and `qr.js`
+  for the two-factor QR code.
 - A provider that can't be reached, or answers with something that doesn't check out, now
   sends people back with `oauth-failed` instead of showing a JSON error.
 - Storage keys: guess counters moved to `tries:…` and `wrong:…` (from `pwfail:<email>` and a
