@@ -16,10 +16,11 @@
  * Any OAuth 2.0 provider.
  *
  * @param {{
- *   id: string, name: string, clientId: string, clientSecret?: string,
+ *   id: string, name: string, clientId: string, clientSecret?: string | (() => string | Promise<string>),
  *   authorization: string, token: string, scope?: string, params?: Record<string, string>,
  *   pkce?: boolean, tokenAuth?: 'post' | 'basic',
- *   profile(tokens: Record<string, any>, fetch: typeof fetch): Promise<{ id: string, email?: string | null, emailVerified?: boolean, name?: string | null, image?: string | null }>,
+ *   nonce?: boolean, formPost?: boolean,
+ *   profile(tokens: Record<string, any>, fetch: typeof fetch, context: { nonce?: string, name?: string }): Promise<{ id: string, email?: string | null, emailVerified?: boolean, name?: string | null, image?: string | null }>,
  *   trustEmail?: boolean, keepTokens?: boolean,
  * }} options
  */
@@ -59,7 +60,7 @@ export function oidc({ issuer, scope = 'openid email profile', ...options }) {
     async profile(tokens, doFetch) {
       const config = await discover(doFetch)
       const info = await getJson(doFetch, config.userinfo_endpoint, tokens.access_token)
-      return { id: String(info.sub), email: info.email ?? null, emailVerified: info.email_verified === true || info.email_verified === 'true', name: info.name ?? null, image: info.picture ?? null }
+      return { id: idOf(info.sub), email: info.email ?? null, emailVerified: info.email_verified === true || info.email_verified === 'true', name: info.name ?? null, image: info.picture ?? null }
     },
     ...options,
   })
@@ -80,7 +81,7 @@ export function github({ clientId, clientSecret, scope = 'read:user user:email',
       // The profile email can be hidden or unverified; /user/emails says which is which.
       const emails = await getJson(doFetch, 'https://api.github.com/user/emails', tokens.access_token).catch(() => [])
       const primary = emails.find((e) => e.primary && e.verified) ?? emails.find((e) => e.verified)
-      return { id: String(me.id), email: primary?.email ?? null, emailVerified: Boolean(primary), name: me.name || me.login, image: me.avatar_url ?? null }
+      return { id: idOf(me.id), email: primary?.email ?? null, emailVerified: Boolean(primary), name: me.name || me.login, image: me.avatar_url ?? null }
     },
     ...rest,
   })
@@ -99,7 +100,7 @@ export function google({ clientId, clientSecret, scope = 'openid email profile',
     params: { prompt: 'select_account' },
     async profile(tokens, doFetch) {
       const info = await getJson(doFetch, 'https://openidconnect.googleapis.com/v1/userinfo', tokens.access_token)
-      return { id: String(info.sub), email: info.email ?? null, emailVerified: info.email_verified === true, name: info.name ?? null, image: info.picture ?? null }
+      return { id: idOf(info.sub), email: info.email ?? null, emailVerified: info.email_verified === true, name: info.name ?? null, image: info.picture ?? null }
     },
     ...rest,
   })
@@ -118,7 +119,7 @@ export function discord({ clientId, clientSecret, scope = 'identify email', ...r
     async profile(tokens, doFetch) {
       const me = await getJson(doFetch, 'https://discord.com/api/users/@me', tokens.access_token)
       const image = me.avatar ? `https://cdn.discordapp.com/avatars/${me.id}/${me.avatar}.png` : null
-      return { id: String(me.id), email: me.email ?? null, emailVerified: me.verified === true, name: me.global_name ?? me.username, image }
+      return { id: idOf(me.id), email: me.email ?? null, emailVerified: me.verified === true, name: me.global_name ?? me.username, image }
     },
     ...rest,
   })
@@ -148,10 +149,16 @@ export function microsoft({ clientId, clientSecret, tenant = 'common', ...rest }
     async profile(tokens, doFetch) {
       const info = await getJson(doFetch, 'https://graph.microsoft.com/oidc/userinfo', tokens.access_token)
       const claims = decodeJwtPayload(tokens.id_token)
-      return { id: String(info.sub), email: info.email ?? null, emailVerified: claims?.tid === CONSUMERS, name: info.name ?? null, image: null }
+      return { id: idOf(info.sub), email: info.email ?? null, emailVerified: claims?.tid === CONSUMERS, name: info.name ?? null, image: null }
     },
     ...rest,
   })
+}
+
+/** Their id for someone, as text. Without one the sign-in stops: a made-up id would be shared. */
+function idOf(value) {
+  if (value === undefined || value === null || value === '') throw new Error("slauth: the provider didn't say who signed in.")
+  return String(value)
 }
 
 async function getJson(doFetch, url, accessToken) {

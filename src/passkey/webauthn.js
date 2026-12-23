@@ -56,7 +56,8 @@ export async function verifyRegistration(credential, expect) {
  * @param {{ id: string, type: string, response: { clientDataJSON: string, authenticatorData: string, signature: string, userHandle?: string | null } }} assertion
  * @param {Credential} stored
  * @param {Expect} expect
- * @returns {Promise<{ counter: number }>}  the new signature counter to store
+ * @returns {Promise<{ counter: number, userVerified: boolean }>}  the new signature counter to
+ *   store, and whether the device checked who was using it (a face, a fingerprint, a PIN)
  */
 export async function verifyAuthentication(assertion, stored, expect) {
   if (assertion?.type !== 'public-key' || assertion.id !== stored.id) throw new PasskeyError('Not the expected passkey.')
@@ -78,7 +79,7 @@ export async function verifyAuthentication(assertion, stored, expect) {
   if ((auth.signCount !== 0 || stored.counter !== 0) && auth.signCount <= stored.counter) {
     throw new PasskeyError('This passkey may have been cloned (its counter went backwards).')
   }
-  return { counter: auth.signCount }
+  return { counter: auth.signCount, userVerified: Boolean(auth.flags & FLAG_UV) }
 }
 
 export class PasskeyError extends Error {}

@@ -40,6 +40,11 @@ export function d1(db, { table = 'slauth_kv' } = {}) {
       await init()
       await db.prepare(`DELETE FROM ${table} WHERE key = ?`).bind(key).run()
     },
+    async increment(key, { ttl }) {
+      await init()
+      const now = Date.now()
+      return Number((await db.prepare(incrementSql(table)).bind(key, now + ttl * 1000, now, now).first()).value)
+    },
     async list(prefix, { limit = 100, cursor } = {}) {
       await init()
       const { results } = await db
@@ -49,6 +54,14 @@ export function d1(db, { table = 'slauth_kv' } = {}) {
       return page(results, limit)
     },
   }
+}
+
+/** Shared by the SQLite family: add one in a single statement. Binds key, new expiry, now, now. */
+export function incrementSql(table) {
+  return `INSERT INTO ${table} (key, value, expires_at) VALUES (?, '1', ?) ON CONFLICT(key) DO UPDATE SET
+    value = CASE WHEN ${table}.expires_at <= ? THEN '1' ELSE CAST(CAST(${table}.value AS INTEGER) + 1 AS TEXT) END,
+    expires_at = CASE WHEN ${table}.expires_at <= ? THEN excluded.expires_at ELSE ${table}.expires_at END
+    RETURNING value`
 }
 
 /** Shared by the SQL stores: rows (one more than asked for) → a page and its cursor. */

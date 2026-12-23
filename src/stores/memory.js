@@ -26,6 +26,12 @@ export function memory() {
     async delete(key) {
       rows.delete(key)
     },
+    async increment(key, { ttl }) {
+      const row = live(key)
+      const value = (Number(row?.value) || 0) + 1
+      rows.set(key, { value, expiresAt: row ? row.expiresAt : Date.now() + ttl * 1000 })
+      return value
+    },
     async list(prefix, { limit = 100, cursor } = {}) {
       const keys = [...rows.keys()].filter((k) => k.startsWith(prefix) && (!cursor || k > cursor) && live(k)).sort()
       const page = keys.slice(0, limit)

@@ -85,7 +85,7 @@ export async function createAuthenticator({ alg = -7, rpId = 'app.example', orig
     /** What navigator.credentials.get() + toJSON() would give the server. */
     async signIn(options, overrides = {}) {
       count = overrides.counter ?? (count === 0 && counter === 0 ? 0 : count + 1)
-      const ad = await authData(0x05)
+      const ad = await authData(overrides.flags ?? 0x05)
       const cd = clientData('webauthn.get', options.challenge, overrides.origin)
       const signed = cat(ad, await sha256(cd))
       const sig =

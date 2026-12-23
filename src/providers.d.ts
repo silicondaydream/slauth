@@ -21,6 +21,11 @@ export function oauth2(options: Common & {
   profile(tokens: Record<string, any>, fetch: typeof globalThis.fetch): Promise<Profile>
 }): Provider
 export function oidc(options: Common & { id: string; name: string; issuer: string; tokenAuth?: 'post' | 'basic' }): Provider
+/**
+ * Sign in with Apple. `clientId` is your Services ID, and `privateKey` the text of the .p8
+ * file; the client secret is made from it.
+ */
+export function apple(options: Omit<Common, 'clientSecret' | 'trustEmail'> & { teamId: string; keyId: string; privateKey: string }): Provider
 export function github(options: Common): Provider
 export function google(options: Common): Provider
 export function discord(options: Common): Provider

@@ -49,6 +49,18 @@ export function postgres(db, { table = 'slauth_kv' } = {}) {
       await init()
       await run(`DELETE FROM ${table} WHERE key = $1`, [key])
     },
+    async increment(key, { ttl }) {
+      await init()
+      const now = Date.now()
+      const [row] = await run(
+        `INSERT INTO ${table} (key, value, expires_at) VALUES ($1, '1', $2) ON CONFLICT (key) DO UPDATE SET
+          value = CASE WHEN ${table}.expires_at <= $3 THEN '1' ELSE (${table}.value::bigint + 1)::text END,
+          expires_at = CASE WHEN ${table}.expires_at <= $3 THEN EXCLUDED.expires_at ELSE ${table}.expires_at END
+          RETURNING value`,
+        [key, now + ttl * 1000, now],
+      )
+      return Number(row.value)
+    },
     async list(prefix, { limit = 100, cursor } = {}) {
       await init()
       const rows = await run(

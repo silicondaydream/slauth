@@ -1,6 +1,6 @@
 import { CODE_MINUTES } from '../email-code.js'
 import { normalizeEmail, publicUser, validEmail } from '../users.js'
-import { base64Url, escapeHtml, json, randomToken, safeRedirect, sha256 } from '../util.js'
+import { base64Url, escapeHtml, json, randomToken, readCookie, safeRedirect, serializeCookie, sha256 } from '../util.js'
 
 const MESSAGES = { expired: 'That code has expired. Ask for a new one.', 'too-many-tries': 'Too many tries. Ask for a new code.', 'bad-code': 'That code is wrong.' }
 
@@ -9,7 +9,7 @@ const MESSAGES = { expired: 'That code has expired. Ask for a new one.', 'too-ma
  * address on an account.
  *
  *   link:<sha256 of token>  { email, redirect }   (lives as long as the code)
- *   signup:<email>          { hash }              (a password to set once the code is used)
+ *   signup:<sha256 of token> { email, hash }      (a password to set once the code is used by whoever chose it)
  *
  * @param {object} app  the shared context from core.js
  */
@@ -21,13 +21,14 @@ export function emailRoutes(app) {
   const failed = (result) => json({ error: MESSAGES[result.code], code: result.code, triesLeft: result.triesLeft }, result.code === 'bad-code' ? 400 : 410)
 
   /** Sends a sign-in code (and link) to an address that's allowed in. Shared with password sign-up. */
-  async function sendSignInCode(email, url, redirect) {
+  async function sendSignInCode(email, request, url, redirect) {
     let link
     let data = {}
-    if (app.magicLinks) {
+    const origin = app.magicLinks ? app.linkOrigin(request, url) : null
+    if (origin) {
       const token = randomToken()
       const linkId = base64Url(await sha256(token))
-      link = `${app.origin(url)}${app.prefix}/email/link?token=${token}`
+      link = `${origin}${app.prefix}/email/link?token=${token}`
       data = { linkId }
       const sent = await codes.start(email, { link, data })
       if (sent.ok) await store.put(`link:${linkId}`, { email, redirect: safeRedirect(redirect, null) }, { ttl: CODE_MINUTES * 60 })
@@ -36,6 +37,7 @@ export function emailRoutes(app) {
     return codes.start(email, { data })
   }
   app.sendSignInCode = sendSignInCode
+  app.holdPassword = async (token, email, hash) => store.put(`signup:${base64Url(await sha256(token))}`, { email, hash }, { ttl: CODE_MINUTES * 60 })
 
   return async function route({ route, method, request, url, body }) {
     if (route === 'email/start' && method === 'POST') {
@@ -47,7 +49,7 @@ export function emailRoutes(app) {
       const refused = await challenge(route, request, input)
       if (refused) return refused
       if (!(await users.allowed(email, { method: 'email' }))) return notAllowed()
-      const sent = await sendSignInCode(email, url, input.redirect)
+      const sent = await sendSignInCode(email, request, url, input.redirect)
       if (!sent.ok) return slowDown(sent.retryAfter)
       return json({ ok: true })
     }
@@ -56,25 +58,27 @@ export function emailRoutes(app) {
       const input = await body()
       const email = normalizeEmail(input.email)
       if (!validEmail(email)) return badEmail()
+      const wait = await limits.check('email/verify', request)
+      if (wait) return slowDown(wait)
       const result = await codes.verify(email, input.code)
       if (!result.ok) return failed(result)
       if (result.entry.linkId) await store.delete(`link:${result.entry.linkId}`)
       const found = await users.signIn(email, { method: 'email' })
       if (!found) return notAllowed()
-      await finishSignup(found)
-      return app.reply(await app.complete(found, request, { method: 'email' }), {}, request)
+      const clear = await finishSignup(found, request, input.signupToken)
+      return withCookie(app.reply(await app.complete(found, request, { method: 'email' }), {}, request), clear)
     }
 
     // The link in the email opens a page with a button, rather than signing in on GET:
     // mail scanners open links to check them, and would use the link up.
     if (route === 'email/link' && method === 'GET') {
       return new Response(linkPage(app.appName, `${app.prefix}/email/link`), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'" },
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" },
       })
     }
 
     if (route === 'email/link' && method === 'POST') {
-      const { token } = await body()
+      const { token, signupToken } = await body()
       const linkId = typeof token === 'string' && token.length <= 128 ? base64Url(await sha256(token)) : null
       const link = linkId ? await store.get(`link:${linkId}`) : null
       if (!link) return json({ error: 'That link has expired or was already used. Ask for a new one.', code: 'expired' }, 410)
@@ -83,10 +87,10 @@ export function emailRoutes(app) {
       if (code?.linkId === linkId) await store.delete(`code:${link.email}`)
       const found = await users.signIn(link.email, { method: 'link' })
       if (!found) return notAllowed()
-      await finishSignup(found)
+      const clear = await finishSignup(found, request, signupToken)
       const result = await app.complete(found, request, { method: 'link' })
       const to = result.kind === 'two-factor' ? (app.signInPage ?? link.redirect ?? '/') : (link.redirect ?? '/')
-      return app.reply(result, { redirect: to }, request)
+      return withCookie(app.reply(result, { redirect: to }, request), clear)
     }
 
     if (route === 'email/change/start' && method === 'POST') {
@@ -118,13 +122,28 @@ export function emailRoutes(app) {
     }
   }
 
-  /** Someone who signed up with a password has now proved their email: save the password. */
-  async function finishSignup(found) {
-    const pending = await store.get(`signup:${found.email}`)
-    if (!pending) return
-    await store.delete(`signup:${found.email}`)
-    await store.put(`password:${found.id}`, { hash: pending.hash, updatedAt: Date.now() })
+  /**
+   * Someone who signed up with a password has now proved their email: save the password, if
+   * this is the browser (or app) it was chosen in. Otherwise anyone could start a sign-up with
+   * your address and have their password saved when you used the code. Returns the Set-Cookie
+   * that forgets the sign-up, if there was one.
+   */
+  async function finishSignup(found, request, fromApp) {
+    const cookie = readCookie(request.headers.get('cookie'), app.signupCookie)
+    const token = typeof fromApp === 'string' ? fromApp : cookie
+    if (token && token.length <= 128) {
+      const key = `signup:${base64Url(await sha256(token))}`
+      const pending = await store.get(key)
+      await store.delete(key)
+      if (pending?.email === found.email) await store.put(`password:${found.id}`, { hash: pending.hash, updatedAt: Date.now() })
+    }
+    return cookie ? serializeCookie(app.signupCookie, '', { maxAge: 0, secure: app.secure(request) }) : null
   }
+}
+
+function withCookie(response, cookie) {
+  if (cookie) response.headers.append('Set-Cookie', cookie)
+  return response
 }
 
 function linkPage(appName, endpoint) {

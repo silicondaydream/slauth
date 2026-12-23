@@ -1,4 +1,4 @@
-import type { ActiveOrg, OrgRole, Policy, SlauthUser } from './index.js'
+import type { ActiveOrg, ApiKey, OrgRole, Policy, SlauthUser } from './index.js'
 
 export class SlauthError extends Error {
   /** e.g. "bad-code", "expired", "not-allowed", "slow-down", "signed-out", "reauth-required", "offline". */
@@ -21,6 +21,7 @@ export interface ClientConfig {
   providers: { id: string; name: string }[]
   /** True when the server wants a bot-check token on sign-in. */
   challenge: boolean
+  apiKeys: boolean
 }
 
 export interface SlauthClient {
@@ -76,6 +77,12 @@ export interface SlauthClient {
   accounts: {
     list(): Promise<{ accounts: { provider: string; name: string; email: string | null; username: string | null; createdAt: number }[]; password: boolean; twoFactor: boolean }>
     unlink(provider: string): Promise<{ ok: true }>
+  }
+  apiKeys: {
+    list(): Promise<{ keys: ApiKey[]; scopes: string[] }>
+    /** `secret` is the only copy of the key: show it once. */
+    create(name: string, options?: { scopes?: string[]; expiresInDays?: number | null }): Promise<{ secret: string; key: ApiKey }>
+    revoke(id: string): Promise<{ ok: true }>
   }
   /** A JWT for your other services (needs `tokens` on), cached until shortly before it expires. */
   getToken(): Promise<string>

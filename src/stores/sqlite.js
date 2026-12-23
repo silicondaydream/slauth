@@ -1,4 +1,4 @@
-import { page } from './d1.js'
+import { incrementSql, page } from './d1.js'
 
 /**
  * Any synchronous SQLite handle with `prepare(sql).get(...)` / `.run(...)`: bun:sqlite,
@@ -17,6 +17,7 @@ export function sqlite(db, { table = 'slauth_kv' } = {}) {
   )
   const remove = db.prepare(`DELETE FROM ${table} WHERE key = ?`)
   let scan = null
+  let add = null
 
   return {
     async get(key) {
@@ -33,6 +34,11 @@ export function sqlite(db, { table = 'slauth_kv' } = {}) {
     },
     async delete(key) {
       remove.run(key)
+    },
+    async increment(key, { ttl }) {
+      add ??= db.prepare(incrementSql(table))
+      const now = Date.now()
+      return Number(add.get(key, now + ttl * 1000, now, now).value)
     },
     async list(prefix, { limit = 100, cursor } = {}) {
       scan ??= db.prepare(`SELECT key, value FROM ${table} WHERE key >= ? AND key < ? AND key > ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT ?`)

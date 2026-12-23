@@ -1,5 +1,5 @@
 import { createClient } from './client.js'
-import { MESSAGES, STYLE, escape } from './ui.js'
+import { MESSAGES, STYLE, escape, sitePath } from './ui.js'
 
 /**
  * <slauth-sign-in>: a drop-in sign-in box. It asks the server what's turned on and
@@ -49,7 +49,7 @@ class SlauthSignIn extends HTMLElement {
     const error = params.get('slauth_error')
     if (error) this.state.error = MESSAGES[error] ?? 'Something went wrong. Please try again.'
     if (params.get('slauth_step') === 'two-factor') this.state.step = 'two-factor'
-    this.afterRedirect = params.get('redirect')
+    this.afterRedirect = sitePath(params.get('redirect'))
     this.invite = params.get('slauth_invite')
     if (error || params.has('slauth_step')) {
       for (const key of ['slauth_error', 'slauth_step']) params.delete(key)

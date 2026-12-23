@@ -61,11 +61,11 @@ export function passkeyRoutes(app) {
       if (credential.response.userHandle && credential.response.userHandle !== base64Url(new TextEncoder().encode(stored.userId))) {
         throw new PasskeyError('This passkey belongs to someone else.')
       }
-      const { counter } = await verifyAuthentication(credential, stored, expect(url, readChallenge(credential.response.clientDataJSON)))
+      const { counter, userVerified } = await verifyAuthentication(credential, stored, expect(url, readChallenge(credential.response.clientDataJSON)))
       await store.put(`passkey:${stored.id}`, { ...stored, counter, lastUsedAt: Date.now() })
       const found = await users.byId(stored.userId)
       if (!found || !(await users.allowed(found.email, { method: 'passkey' }))) return json({ error: "You're not on the list for this app.", code: 'not-allowed' }, 403)
-      return app.reply(await app.complete(found, request, { method: 'passkey' }), {}, request)
+      return app.reply(await app.complete(found, request, { method: 'passkey', userVerified }), {}, request)
     }
 
     // Everything below is for someone already signed in.

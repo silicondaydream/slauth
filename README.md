@@ -49,6 +49,7 @@ slauth({
   passwords: true,      // optional, and only after proving the email
   twoFactor: true,      // authenticator apps + recovery codes
   organizations: true,  // teams, roles, email invitations
+  apiKeys: true,        // personal keys for scripts and agents
   tokens: true,         // ES256 JWTs + /auth/jwks.json for your other services
   on: { signUp: ({ user }) => createProfile(user.id) },
 })
@@ -56,12 +57,13 @@ slauth({
 
 | | |
 |---|---|
-| **Providers** | GitHub, Google, Discord, GitLab, Microsoft, any OpenID Connect issuer, or a custom `oauth2()`. PKCE, account linking, verified emails only. |
+| **Providers** | GitHub, Google, Apple, Discord, GitLab, Microsoft, any OpenID Connect issuer, or a custom `oauth2()`. PKCE, account linking, verified emails only. |
 | **Passwords** | PBKDF2 via Web Crypto. "Forgot password" is just an email code. |
-| **Two-factor** | TOTP (RFC 6238) with one-time recovery codes. Passkeys skip it. |
+| **Two-factor** | TOTP (RFC 6238) with one-time recovery codes. Passkeys that check who's there skip it. |
 | **Users** | Names, pictures, roles, public and private metadata, email change, self-service deletion. `requireUser(request, { role: 'admin' })`. |
 | **Admin API** | `auth.users.list/create/update/delete/ban`, `auth.sessions.revokeAll`, impersonation. |
 | **Organizations** | Owners, admins and your own roles; invitations by email; `auth.orgs.require(request, orgId)`. |
+| **API keys** | Personal, scoped, expiring keys: `requireUser(request, { apiKey: 'notes:read' })`. |
 | **Apps without cookies** | Bearer session tokens for mobile apps and CLIs. |
 | **UI** | `<slauth-sign-in>` offers whatever's on; `<slauth-account>` is a whole account page in one tag. |
 

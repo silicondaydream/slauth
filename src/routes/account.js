@@ -31,13 +31,14 @@ export function accountRoutes(app) {
       return json({
         appName: app.appName,
         emailCodes: true,
-        magicLinks: Boolean(app.magicLinks),
+        magicLinks: Boolean(app.magicLinks && app.linkOrigin(request, url)),
         passkeys: app.passkeys !== false,
         passwords: Boolean(app.passwords),
         twoFactor: Boolean(app.twoFactor),
         organizations: Boolean(app.orgs),
         providers: app.providers.map((p) => ({ id: p.id, name: p.name })),
         challenge: Boolean(app.config.challenge),
+        apiKeys: Boolean(app.apiKeys),
       })
     }
 

@@ -6,7 +6,7 @@
 import { chromium } from 'playwright'
 import { readFileSync } from 'node:fs'
 const LOG = process.argv[2]
-const BASE = 'http://localhost:8796'
+const BASE = process.env.BASE ?? 'http://localhost:8787'
 let browser
 try {
   browser = await chromium.launch()

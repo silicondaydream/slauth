@@ -50,6 +50,8 @@ export function createClient({ basePath = '/auth', fetch: doFetch = (...args) =>
 
   /** Remembers the pending two-factor sign-in for bearer apps. */
   let pendingToken = null
+  /** And the password sign-up waiting for its email code. */
+  let signupToken = null
   const signIn = async (path, body) => {
     const data = await call(path, body)
     if (data.pendingToken) pendingToken = data.pendingToken
@@ -82,7 +84,7 @@ export function createClient({ basePath = '/auth', fetch: doFetch = (...args) =>
       const credential = await navigator.credentials.get({
         publicKey: { ...options, challenge: bytes(options.challenge), allowCredentials: [] },
       })
-      return call('passkey/login/verify', { credential: serialize(credential) })
+      return signIn('passkey/login/verify', { credential: serialize(credential) })
     },
 
     list: () => call('passkeys'),
@@ -103,9 +105,9 @@ export function createClient({ basePath = '/auth', fetch: doFetch = (...args) =>
     config: () => call('config'),
     email: {
       start: (email, options = {}) => call('email/start', { email, ...options }),
-      verify: (email, code) => signIn('email/verify', { email, code }),
+      verify: (email, code) => signIn('email/verify', { email, code, ...(signupToken ? { signupToken } : {}) }),
       /** Finishes a magic link (the page the link opens does this for you). */
-      link: (token) => signIn('email/link', { token }),
+      link: (token) => signIn('email/link', { token, ...(signupToken ? { signupToken } : {}) }),
       change: {
         start: (email) => call('email/change/start', { email }),
         verify: (email, code) => call('email/change/verify', { email, code }),
@@ -114,7 +116,11 @@ export function createClient({ basePath = '/auth', fetch: doFetch = (...args) =>
     password: {
       signIn: (email, password, options = {}) => signIn('password/signin', { email, password, ...options }),
       /** Emails a code; once it's used (email.verify) the password is saved. */
-      signUp: (email, password, options = {}) => call('password/signup', { email, password, ...options }),
+      async signUp(email, password, options = {}) {
+        const { signupToken: held, ...data } = await call('password/signup', { email, password, ...options })
+        signupToken = held ?? null
+        return data
+      },
       set: (password, current) => call('password/set', { password, current }),
       remove: () => call('password/remove', {}),
     },
@@ -149,6 +155,12 @@ export function createClient({ basePath = '/auth', fetch: doFetch = (...args) =>
     accounts: {
       list: () => call('accounts'),
       unlink: (provider) => call('accounts/unlink', { provider }),
+    },
+    /** Personal API keys, for scripts and agents. `create` returns the `secret`, once. */
+    apiKeys: {
+      list: () => call('api-keys'),
+      create: (name, options = {}) => call('api-keys', { name, ...options }),
+      revoke: (id) => call('api-keys/revoke', { id }),
     },
     /** A JWT for your other services, reused until a minute before it expires. */
     async getToken() {

@@ -64,7 +64,7 @@ toNodeHandler(auth)
 createLock({ get: async () => null, put: async () => {} })
 
 // slauth 2: the deeper end.
-import { github, google, oidc, oauth2, microsoft } from 'slauthjs/providers'
+import { apple, github, google, oidc, oauth2, microsoft } from 'slauthjs/providers'
 import 'slauthjs/account'
 import { totp, type StoredUser, type Slauth } from 'slauthjs'
 
@@ -76,6 +76,7 @@ const full: Slauth = slauth({
   providers: [
     github({ clientId: 'a', clientSecret: 'b' }),
     google({ clientId: 'a', clientSecret: 'b' }),
+    apple({ clientId: 'dev.app.web', teamId: 'T', keyId: 'K', privateKey: 'p8' }),
     microsoft({ clientId: 'a', tenant: 'my-tenant', trustEmail: true }),
     oidc({ id: 'corp', name: 'Corp', issuer: 'https://id.corp', clientId: 'a' }),
     oauth2({ id: 'x', name: 'X', clientId: 'a', authorization: 'https://x/a', token: 'https://x/t', profile: async () => ({ id: '1', email: 'a@b.c', emailVerified: true }) }),
@@ -83,6 +84,7 @@ const full: Slauth = slauth({
   magicLinks: true,
   passwords: { minLength: 10, validate: (p) => (p === 'password123' ? 'Too common.' : null) },
   twoFactor: true,
+  apiKeys: { scopes: ['notes:read'] },
   tokens: { minutes: 10, audience: 'api', claims: (u) => ({ plan: u.metadata.plan }) },
   organizations: { allowCreate: (u) => u.roles.includes('staff') },
   rateLimit: { limits: { 'email/start': [5, 60] } },
@@ -102,6 +104,10 @@ export async function deeper(request: Request) {
   const claims = await full.verifyToken(token)
   const member = await full.orgs!.require(request, 'org_1', { role: ['owner', 'admin'] })
   if (!(member instanceof Response)) member.orgRole
+  const caller = await full.requireUser(request, { apiKey: 'notes:read' })
+  if (caller instanceof Response) return caller
+  const made: { secret: string } = await full.apiKeys!.create(admin.id, { name: 'cli', scopes: ['notes:read'], expiresInDays: 30 })
+  void made.secret
   await totp('JBSWY3DPEHPK3PXP')
   return { stored, claims }
 }
@@ -109,6 +115,7 @@ export async function deeper(request: Request) {
 const deep = createClient({ token: { get: () => null, set: () => {} } })
 deep.oauth.signIn('github', { redirect: '/' })
 deep.twoFactor.verify({ recoveryCode: 'abcde-fghij' })
+deep.apiKeys.create('cli', { scopes: ['notes:read'] }).then(({ secret, key }) => [secret, key.hint])
 deep.getToken().then((t: string) => t)
 deep.orgs.invite('org_1', 'pal@example.com', 'admin')
 document.createElement('slauth-account')

@@ -1,13 +1,18 @@
+import { increment } from './rate-limit.js'
 import { base64Url, sha256, safeEqual } from './util.js'
 
 const STEP = 30
 const RECOVERY_CODES = 10
+const MAX_WRONG = 10
+const WRONG_WINDOW_SECONDS = 15 * 60
 
 /**
  * Two-factor sign-in with an authenticator app (TOTP, RFC 6238: 6 digits, 30 seconds,
  * SHA-1, which is what every app supports), plus one-time recovery codes.
  *
  *   totp:<userId>   { secret, enabledAt, lastStep, recovery: [sha256 of each code] }
+ *
+ *   wrong:totp:<userId>   count   (10 wrong codes in 15 minutes → wait for the rest of them)
  *
  * A code is accepted for the 30 seconds before and after its own, and only once.
  *
@@ -40,10 +45,24 @@ export function createTwoFactor({ store, issuer }) {
       return recovery
     },
 
-    /** Checks an app code or a recovery code (each recovery code works once). */
-    async check(userId, { code, recoveryCode } = {}) {
+    /**
+     * Checks an app code or a recovery code (each recovery code works once). Tries are counted
+     * per person wherever the code is asked for, so neither starting the sign-in again nor a
+     * stolen session gives anyone more guesses.
+     * @returns {Promise<'ok' | 'wrong' | 'too-many-tries'>}
+     */
+    async check(userId, guess = {}) {
       const doc = await store.get(key(userId))
-      if (!doc?.enabledAt) return false
+      if (!doc?.enabledAt) return 'wrong'
+      const tries = `wrong:totp:${userId}`
+      if ((await increment(store, tries, WRONG_WINDOW_SECONDS)) > MAX_WRONG) return 'too-many-tries'
+      if (!(await this.spend(userId, doc, guess))) return 'wrong'
+      await store.delete(tries)
+      return 'ok'
+    },
+
+    /** Uses up a right code; false for a wrong one. */
+    async spend(userId, doc, { code, recoveryCode }) {
       if (recoveryCode) {
         const hash = await hashCode(recoveryCode)
         if (!doc.recovery.some((h) => safeEqual(h, hash))) return false

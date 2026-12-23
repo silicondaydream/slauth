@@ -102,22 +102,34 @@ export function createLock(store, { cookie: cookieName = 'slauth_lock', defaultP
     const doc = await load(user.userId)
     const now = Date.now()
     if (!pinIsSet(doc)) return { status: 409, body: { error: 'No PIN has been created yet.', reason: 'no-pin' } }
-    if (doc.lockedUntil > now) {
-      return { status: 429, body: { error: 'Too many tries.', reason: 'locked', retryAt: doc.lockedUntil } }
-    }
+    if (doc.lockedUntil > now) return lockedOut(doc.lockedUntil)
 
     if (await matches(doc, guess)) {
       if (doc.failures !== 0 || doc.lockedUntil !== 0) await store.put(user.userId, { ...doc, failures: 0, lockedUntil: 0 })
       return { status: 200, body: { ok: true }, cookie: await unlockCookie(user.userId, doc, secure) }
     }
 
+    const lockedUntil = await countFailure(user, doc)
+    return lockedUntil ? lockedOut(lockedUntil) : { status: 401, body: { error: 'Wrong PIN.', reason: 'wrong', attemptsLeft: FREE_ATTEMPTS - doc.failures - 1 } }
+  }
+
+  const lockedOut = (retryAt) => ({ status: 429, body: { error: 'Too many tries.', reason: 'locked', retryAt } })
+
+  /** One more wrong PIN. Returns when to try again, or 0 while there are tries left. */
+  async function countFailure(user, doc) {
     const failures = doc.failures + 1
     const over = failures - FREE_ATTEMPTS
-    const lockedUntil = over >= 0 ? now + Math.min(60, 5 * 2 ** over) * 60_000 : 0
+    const lockedUntil = over >= 0 ? Date.now() + Math.min(60, 5 * 2 ** over) * 60_000 : 0
     await store.put(user.userId, { ...doc, failures, lockedUntil })
     return lockedUntil
-      ? { status: 429, body: { error: 'Too many tries.', reason: 'locked', retryAt: lockedUntil } }
-      : { status: 401, body: { error: 'Wrong PIN.', reason: 'wrong', attemptsLeft: FREE_ATTEMPTS - failures } }
+  }
+
+  /** Checks the current PIN before a settings change, with the same limit as unlocking. Null when it's right. */
+  async function refuseWrongPin(user, doc, pin) {
+    if (doc.lockedUntil > Date.now()) return lockedOut(doc.lockedUntil)
+    if (await matches(doc, pin)) return null
+    const lockedUntil = pinIsSet(doc) ? await countFailure(user, doc) : 0
+    return lockedUntil ? lockedOut(lockedUntil) : { status: 403, body: { error: 'The current PIN is wrong.' } }
   }
 
   /** First time in this app: choose a PIN (and optionally how often to ask for it). */
@@ -129,11 +141,12 @@ export function createLock(store, { cookie: cookieName = 'slauth_lock', defaultP
     return { status: 200, body: { ok: true }, cookie: await savePin(user.userId, doc, pin, policy ?? policyOf(doc), secure) }
   }
 
-  /** Change PIN from Settings. Not counted toward the lockout; locks this person's other devices. */
+  /** Change PIN from Settings. Locks this person's other devices. */
   async function change(user, current, next, secure) {
     if (!validPin(current) || !validPin(next)) return { status: 400, body: { error: 'PINs are 4 digits.' } }
     const doc = await load(user.userId)
-    if (!(await matches(doc, current))) return { status: 403, body: { error: 'The current PIN is wrong.' } }
+    const refused = await refuseWrongPin(user, doc, current)
+    if (refused) return refused
     return { status: 200, body: { ok: true }, cookie: await savePin(user.userId, doc, next, policyOf(doc), secure) }
   }
 
@@ -145,11 +158,13 @@ export function createLock(store, { cookie: cookieName = 'slauth_lock', defaultP
     if (!validPolicy(policy)) return { status: 400, body: { error: 'Unknown lock setting.' } }
     const doc = await load(user.userId)
     if (pinIsSet(doc)) {
-      if (!validPin(pin) || !(await matches(doc, pin))) return { status: 403, body: { error: 'The current PIN is wrong.' } }
+      if (!validPin(pin)) return { status: 403, body: { error: 'The current PIN is wrong.' } }
+      const refused = await refuseWrongPin(user, doc, pin)
+      if (refused) return refused
     } else if (policy !== 'never') {
       return { status: 409, body: { error: 'Create a PIN first.', reason: 'no-pin' } }
     }
-    const next = { ...doc, policy }
+    const next = { ...doc, policy, failures: 0, lockedUntil: 0 }
     await store.put(user.userId, next)
     const reply = { status: 200, body: { ok: true, policy } }
     return pinIsSet(next) ? { ...reply, cookie: await unlockCookie(user.userId, next, secure) } : reply

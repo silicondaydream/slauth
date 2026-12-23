@@ -73,11 +73,11 @@ export function randomId(prefix, bytes = 15) {
   return `${prefix}_${base64Url(crypto.getRandomValues(new Uint8Array(bytes)))}`
 }
 
-/** A 302 to `location`, with any Set-Cookie values. */
-export function redirect(location, cookies = []) {
+/** A 302 (or 303, to turn a POST into a GET) to `location`, with any Set-Cookie values. */
+export function redirect(location, cookies = [], status = 302) {
   const headers = new Headers({ Location: location, 'Cache-Control': 'no-store' })
   for (const c of cookies) headers.append('Set-Cookie', c)
-  return new Response(null, { status: 302, headers })
+  return new Response(null, { status, headers })
 }
 
 /**
@@ -85,21 +85,33 @@ export function redirect(location, cookies = []) {
  * "https://evil.example", so a sign-in link can't send someone elsewhere.
  */
 export function safeRedirect(path, fallback = '/') {
-  if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\') || /[\r\n]/.test(path)) return fallback
-  return path
+  // Browsers drop tabs and newlines from URLs, and "/.//evil.example" normalises to "//evil.example".
+  if (typeof path !== 'string' || !/^\/(?![/\\])/.test(path) || /[\x00-\x1f]/.test(path)) return fallback
+  try {
+    const url = new URL(path, 'http://x')
+    return url.origin === 'http://x' && !url.pathname.startsWith('//') ? path : fallback
+  } catch {
+    return fallback
+  }
 }
 
 /** Adds query parameters to a same-site path. */
 export function withParams(path, params) {
   const url = new URL(path, 'http://x')
   for (const [key, value] of Object.entries(params)) if (value != null) url.searchParams.set(key, value)
-  return url.pathname + url.search + url.hash
+  return url.pathname.replace(/^\/+/, '/') + url.search + url.hash
 }
 
 /** The visitor's IP from the headers hosts set for it, or null when there's none we can trust. */
 export function clientIp(request) {
   return request.headers.get('cf-connecting-ip') ?? request.headers.get('fly-client-ip') ?? request.headers.get('x-real-ip') ?? null
 }
+
+/**
+ * Requests whose host came from a header the visitor could have written (plain Node; see
+ * node.js). Fine for serving a page, not for a sign-in link emailed to someone else.
+ */
+export const hostFromVisitor = new WeakSet()
 
 export function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])

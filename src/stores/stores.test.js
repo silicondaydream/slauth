@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { createClient } from '@libsql/client'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { countOf, increment } from '../rate-limit.js'
 import { d1 } from './d1.js'
 import { kv } from './kv.js'
 import { libsql } from './libsql.js'
@@ -95,6 +96,19 @@ for (const [name, make] of Object.entries(stores)) {
       expect(await store.get('forever')).toBe(2)
     })
 
+    it('counts, starting again after the ttl', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const store = make()
+      expect(await increment(store, 'n', 60)).toBe(1)
+      vi.setSystemTime(Date.now() + 40_000)
+      expect(await increment(store, 'n', 60)).toBe(2)
+      expect(await countOf(store, 'n')).toBe(2)
+      // The window runs from the first one, not the latest.
+      vi.setSystemTime(Date.now() + 21_000)
+      expect(await countOf(store, 'n')).toBe(0)
+      expect(await increment(store, 'n', 60)).toBe(1)
+    })
+
     it('lists by prefix, a page at a time', async () => {
       const store = make()
       for (const key of ['user:c', 'user:a', 'user:b', 'email:a', 'userx']) await store.put(key, key)
@@ -108,6 +122,15 @@ for (const [name, make] of Object.entries(stores)) {
       expect(second.items.map((i) => i.key)).toEqual(['user:c'])
       expect(second.cursor).toBeNull()
     })
+  })
+}
+
+// Not Workers KV: it has no way to do this in one step.
+for (const name of Object.keys(stores).filter((n) => n !== 'kv')) {
+  it(`${name} store counts every one of a parallel burst`, async () => {
+    const store = stores[name]()
+    const counts = await Promise.all(Array.from({ length: 20 }, () => store.increment('n', { ttl: 60 })))
+    expect(counts.sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1))
   })
 }
 

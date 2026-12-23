@@ -16,12 +16,14 @@ const MAX_TRIES = 5
  *
  *   2fa:<sha256 of token>  { userId, method, tries }   (lives 10 minutes)
  *
- * Passkeys skip this step: a passkey is already something you have and something you are.
+ * Passkeys skip this step when the device checked who was using it (Face ID, a fingerprint,
+ * a PIN): that's already two factors. A bare tap on a security key isn't, so it's asked for.
  *
  * @param {object} app  the shared context from core.js
  */
 export function twoFactorRoutes(app) {
   const { store, users, twoFactor, limits } = app
+  const tooMany = () => json({ error: 'Too many wrong codes. Please wait 15 minutes.', code: 'too-many-tries' }, 429)
 
   return async function route({ route, method, request, body }) {
     if (!route.startsWith('two-factor/')) return
@@ -35,8 +37,9 @@ export function twoFactorRoutes(app) {
       if (wait) return json({ error: `Too many tries. Please wait ${wait}s.`, code: 'slow-down', retryAfter: wait }, 429)
       const pending = await app.pending(request, typeof input.pendingToken === 'string' ? input.pendingToken : undefined)
       if (!pending) return json({ error: 'That sign-in has expired. Please start again.', code: 'expired' }, 410, { 'Set-Cookie': clearPending })
-      const ok = await twoFactor.check(pending.userId, { code: input.code, recoveryCode: input.recoveryCode })
-      if (!ok) {
+      const checked = await twoFactor.check(pending.userId, { code: input.code, recoveryCode: input.recoveryCode })
+      if (checked === 'too-many-tries') return tooMany()
+      if (checked !== 'ok') {
         const tries = pending.tries + 1
         const { key, ...doc } = pending
         if (tries >= MAX_TRIES) {
@@ -77,13 +80,17 @@ export function twoFactorRoutes(app) {
     }
 
     if (route === 'two-factor/disable') {
-      if (!(await twoFactor.check(userId, input))) return json({ error: 'That code is wrong.', code: 'bad-code' }, 400)
+      const checked = await twoFactor.check(userId, input)
+      if (checked === 'too-many-tries') return tooMany()
+      if (checked !== 'ok') return json({ error: 'That code is wrong.', code: 'bad-code' }, 400)
       await twoFactor.disable(userId)
       return json({ ok: true })
     }
 
     if (route === 'two-factor/recovery-codes') {
-      if (!(await twoFactor.check(userId, { code: input.code }))) return json({ error: 'That code is wrong.', code: 'bad-code' }, 400)
+      const checked = await twoFactor.check(userId, { code: input.code })
+      if (checked === 'too-many-tries') return tooMany()
+      if (checked !== 'ok') return json({ error: 'That code is wrong.', code: 'bad-code' }, 400)
       return json({ ok: true, recoveryCodes: await twoFactor.regenerate(userId) })
     }
   }

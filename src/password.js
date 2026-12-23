@@ -1,3 +1,4 @@
+import { increment } from './rate-limit.js'
 import { base64Url, fromBase64Url, safeEqual } from './util.js'
 
 const MAX_FAILURES = 10
@@ -9,7 +10,7 @@ const FAILURE_WINDOW_SECONDS = 15 * 60
  * old hashes keep working because each one records its own count.
  *
  *   password:<userId>   { hash: "pbkdf2-sha256$<iterations>$<salt>$<hash>", updatedAt }
- *   pwfail:<email>      { count }   (10 wrong guesses → wait 15 minutes)
+ *   wrong:password:<email>   count   (10 wrong guesses in 15 minutes → wait for the rest of them)
  *
  * People only get a password after proving their email (a code, a link or a provider),
  * so "forgot password" is just "sign in with a code, then set a new one".
@@ -42,24 +43,18 @@ export function createPasswords({ store, iterations = 100_000, minLength = 8, va
       await store.delete(`password:${userId}`)
     },
 
-    /** Checks a guess for a user (or null for "no such user"), counting failures per email. */
+    /** Checks a guess for a user (or null for "no such user"), counting tries per email until one is right. */
     async check(email, userId, password) {
-      const failures = (await store.get(`pwfail:${email}`)) ?? { count: 0 }
-      if (failures.count >= MAX_FAILURES) return { ok: false, code: 'too-many-tries' }
+      const key = `wrong:password:${email}`
+      if ((await increment(store, key, FAILURE_WINDOW_SECONDS)) > MAX_FAILURES) return { ok: false, code: 'too-many-tries' }
       const stored = userId ? await store.get(`password:${userId}`) : null
       decoy ??= await hashPassword('decoy-password', iterations)
       const ok = await verifyPassword(String(password ?? ''), stored?.hash ?? decoy)
       if (ok && stored) {
-        await store.delete(`pwfail:${email}`)
+        await store.delete(key)
         return { ok: true }
       }
-      await store.put(`pwfail:${email}`, { count: failures.count + 1 }, { ttl: FAILURE_WINDOW_SECONDS })
       return { ok: false, code: 'bad-password' }
-    },
-
-    async verify(userId, password) {
-      const stored = await store.get(`password:${userId}`)
-      return Boolean(stored) && verifyPassword(String(password ?? ''), stored.hash)
     },
   }
 }

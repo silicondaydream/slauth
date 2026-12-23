@@ -4,6 +4,12 @@ export interface Store {
   /** ttl is in seconds. */
   put(key: string, value: unknown, options?: { ttl?: number }): Promise<void>
   delete(key: string): Promise<void>
+  /**
+   * Optional: add 1 to a counter in one atomic step and return it, starting again at 1 when it's
+   * missing or `ttl` seconds old. Without it slauth reads then writes, and a burst of parallel
+   * guesses can get a few more tries than the limits say.
+   */
+  increment?(key: string, options: { ttl: number }): Promise<number>
   /** Optional: keys starting with `prefix`, in order. Only needed for auth.users.list(). */
   list?(prefix: string, options?: { limit?: number; cursor?: string | null }): Promise<{ items: { key: string; value: any }[]; cursor: string | null }>
 }
@@ -49,7 +55,8 @@ export interface Provider {
   id: string
   name: string
   clientId: string
-  clientSecret?: string
+  /** Or a function that makes one, for providers that want it signed (Apple). */
+  clientSecret?: string | (() => string | Promise<string>)
   authorization: string
   token: string
   scope?: string
@@ -60,11 +67,16 @@ export interface Provider {
   trustEmail?: boolean
   /** Save the provider's access and refresh tokens, for auth.accounts.list(). */
   keepTokens?: boolean
-  profile(tokens: Record<string, any>, fetch: typeof globalThis.fetch): Promise<Profile>
+  /** Send a nonce, for providers whose profile comes from an ID token. */
+  nonce?: boolean
+  /** The provider POSTs its answer to the callback (`response_mode=form_post`). */
+  formPost?: boolean
+  /** `context` has the nonce that was sent, and the name from a form post. */
+  profile(tokens: Record<string, any>, fetch: typeof globalThis.fetch, context: { nonce?: string; name?: string }): Promise<Profile>
 }
 
 export interface SignInContext {
-  method: 'email' | 'link' | 'password' | 'passkey' | 'oauth' | 'access' | 'session' | 'email-change'
+  method: 'email' | 'link' | 'password' | 'passkey' | 'oauth' | 'access' | 'session' | 'email-change' | 'api-key'
   provider?: string
   profile?: Profile
   user?: SlauthUser
@@ -125,6 +137,8 @@ export interface SlauthConfig {
   twoFactor?: boolean | { issuer?: string }
   /** Short-lived JWTs for your other services, checked with /auth/jwks.json. */
   tokens?: boolean | { minutes?: number; issuer?: string; audience?: string; claims?: (user: SlauthUser) => Record<string, unknown> | Promise<Record<string, unknown>> }
+  /** Personal API keys for people's scripts and agents; `scopes` are the names a key can be limited to. */
+  apiKeys?: boolean | { scopes?: string[] }
   /** Teams with members, roles and email invitations. */
   organizations?: boolean | { allowCreate?: boolean | ((user: SlauthUser) => boolean | Promise<boolean>); invitePage?: string }
   /**
@@ -171,6 +185,17 @@ export interface LinkedAccount {
   createdAt: number
   updatedAt: number
   tokens?: Record<string, any> & { savedAt: number }
+}
+
+export interface ApiKey {
+  id: string
+  name: string
+  scopes: string[]
+  /** The first few characters, to tell keys apart. */
+  hint: string
+  createdAt: number
+  expiresAt: number | null
+  lastUsedAt: number | null
 }
 
 export type OrgRole = 'owner' | 'admin' | 'member' | (string & {})
@@ -223,8 +248,11 @@ export interface Slauth {
   handle(request: Request): Promise<Response>
   /** The signed-in person, or null. Ignores the app lock. Reads the cookie, a bearer session token, or (with tokens on) a JWT. */
   user(request: Request): Promise<SlauthUser | null>
-  /** The signed-in, unlocked person (with one of these roles), or a 401/403 Response to return as it is. */
-  requireUser(request: Request, options?: { role?: string | string[] }): Promise<SlauthUser | Response>
+  /**
+   * The signed-in, unlocked person (with one of these roles), or a 401/403 Response to return as it is.
+   * With `apiKey`, a personal API key will do too: one with that scope, or (true) any key.
+   */
+  requireUser(request: Request, options?: { role?: string | string[]; apiKey?: true | string }): Promise<SlauthUser | Response>
   /** The user and their session (null for Access or a JWT), or null. */
   /** `org` is the active organization (null when none is chosen, or organizations are off). */
   session(request: Request): Promise<{ user: SlauthUser; session: { id: string; userId: string; createdAt: number; method: string | null; impersonatorId: string | null } | null; org: ActiveOrg | null } | null>
@@ -261,6 +289,17 @@ export interface Slauth {
     remove(userId: string): Promise<void>
     has(userId: string): Promise<boolean>
     hash(password: string): Promise<string>
+  }
+
+  /** Null unless `apiKeys` is on. */
+  apiKeys: null | {
+    /** `secret` is the only copy of the key. */
+    create(userId: string, key: { name: string; scopes?: string[]; expiresInDays?: number | null }): Promise<{ secret: string; key: ApiKey }>
+    list(userId: string): Promise<ApiKey[]>
+    revoke(userId: string, keyId: string): Promise<boolean>
+    revokeAll(userId: string): Promise<void>
+    /** The person and key behind a request, or null. */
+    read(request: Request): Promise<{ user: SlauthUser; key: Pick<ApiKey, 'id' | 'name' | 'scopes'> } | null>
   }
 
   /** Null unless `twoFactor` is on. */

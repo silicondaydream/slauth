@@ -1,3 +1,5 @@
+import { hostFromVisitor } from './util.js'
+
 /**
  * Plain Node (node:http, Express, Connect): turns `auth.handle` into `(req, res, next)`.
  *
@@ -38,9 +40,11 @@ export function toNodeHandler(auth) {
  */
 export async function toRequest(req) {
   const proto = req.headers['x-forwarded-proto']?.toString().split(',')[0] ?? (req.socket?.encrypted ? 'https' : 'http')
-  const host = req.headers['x-forwarded-host']?.toString() ?? req.headers.host ?? 'localhost'
+  const host = req.headers['x-forwarded-host']?.toString().split(',')[0].trim() ?? req.headers.host ?? 'localhost'
   // Under app.use('/auth', ...) Express strips the prefix from req.url; originalUrl keeps it.
-  const url = new URL(req.originalUrl ?? req.url ?? '/', `${proto}://${host}`)
+  // Joined, not resolved: a request for "//evil.example/auth" must not change the host.
+  const path = req.originalUrl ?? req.url ?? '/'
+  const url = new URL(`${proto}://${host}${path.startsWith('/') ? path : '/'}`)
 
   const headers = new Headers()
   for (const [key, value] of Object.entries(req.headers)) {
@@ -51,7 +55,10 @@ export async function toRequest(req) {
   let body
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     // Express's json() may already have read the body.
-    if (req.body !== undefined && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) body = JSON.stringify(req.body)
+    if (req.body !== undefined && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      const form = req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')
+      body = form ? new URLSearchParams(req.body).toString() : JSON.stringify(req.body)
+    }
     else {
       const chunks = []
       let size = 0
@@ -63,5 +70,7 @@ export async function toRequest(req) {
       body = Buffer.concat(chunks)
     }
   }
-  return new Request(url, { method: req.method, headers, body })
+  const request = new Request(url, { method: req.method, headers, body })
+  hostFromVisitor.add(request)
+  return request
 }

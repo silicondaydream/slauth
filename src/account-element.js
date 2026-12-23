@@ -4,7 +4,7 @@ import { MESSAGES, STYLE, escape } from './ui.js'
 
 /**
  * <slauth-account>: an account page in one tag. Name and email, passkeys, password,
- * linked providers, two-factor, signed-in devices, organization invitations, and
+ * linked providers, two-factor, API keys, signed-in devices, organization invitations, and
  * signing out or deleting the account. It shows only what the server has turned on,
  * and is themed with the same CSS variables as <slauth-sign-in>.
  *
@@ -18,7 +18,7 @@ class SlauthAccount extends HTMLElement {
   connectedCallback() {
     this.auth = createClient({ basePath: this.getAttribute('base-path') ?? '/auth' })
     this.data = null
-    this.ui = { error: '', notice: '', busy: false, editing: null, setup: null, recoveryCodes: null, newEmail: '' }
+    this.ui = { error: '', notice: '', busy: false, editing: null, setup: null, recoveryCodes: null, newKey: null, newEmail: '' }
     this.attachShadow({ mode: 'open' })
     this.render()
     this.load()
@@ -38,7 +38,8 @@ class SlauthAccount extends HTMLElement {
         config.organizations ? this.auth.orgs.invites() : { invites: [] },
       ])
       const orgs = config.organizations ? (await this.auth.orgs.list()).orgs : []
-      this.data = { user: session.user, config, passkeys: passkeys.passkeys, ...accounts, sessions: sessions.sessions, invites: invites.invites, orgs }
+      const apiKeys = config.apiKeys ? await this.auth.apiKeys.list() : { keys: [], scopes: [] }
+      this.data = { apiKeys, user: session.user, config, passkeys: passkeys.passkeys, ...accounts, sessions: sessions.sessions, invites: invites.invites, orgs }
     } catch (error) {
       this.ui.error = error.message
     }
@@ -140,6 +141,24 @@ class SlauthAccount extends HTMLElement {
             : ''
         }
 
+        ${
+          config.apiKeys
+            ? `<h3>API keys</h3>
+        ${this.ui.newKey ? `<p>Copy your new key now. It won't be shown again.</p><p class="codes secret"><span part="api-key">${escape(this.ui.newKey)}</span></p><button class="ghost" data-on="key-done">I've copied it</button>` : ''}
+        <ul class="list">${d.apiKeys.keys
+          .map((k) => `<li><span>${escape(k.name)} <span class="muted">${escape([k.hint, k.scopes.join(', '), k.expiresAt ? `until ${date(k.expiresAt)}` : '', k.lastUsedAt ? `used ${date(k.lastUsedAt)}` : 'never used'].filter(Boolean).join(' · '))}</span></span><button class="link" data-on="revoke-key" data-id="${escape(k.id)}" ${off}>Revoke</button></li>`)
+          .join('') || '<li><span class="muted">None yet.</span></li>'}</ul>
+        ${
+          editing === 'key'
+            ? `<form data-on="new-key"><label for="key-name">What's it for?</label><input id="key-name" maxlength="60" placeholder="Backup script" required />
+          ${d.apiKeys.scopes.length ? `<fieldset><legend>What may it do?</legend>${d.apiKeys.scopes.map((s) => `<label class="check"><input type="checkbox" name="scope" value="${escape(s)}" /> ${escape(s)}</label>`).join('')}</fieldset>` : ''}
+          <label for="key-days">Lasts</label><select id="key-days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">a year</option><option value="">until I revoke it</option></select>
+          <button class="primary" ${off}>Make the key</button></form>`
+            : `<button class="ghost" data-on="edit-key" ${off}>New API key</button>`
+        }`
+            : ''
+        }
+
         <h3>Signed-in devices</h3>
         <ul class="list">${d.sessions
           .map((s) => `<li><span>${escape(device(s.userAgent))} <span class="muted">${s.current ? 'this device' : `since ${date(s.createdAt)}`}</span></span>${s.current ? '' : `<button class="link" data-on="revoke" data-id="${escape(s.id)}" ${off}>Sign out</button>`}</li>`)
@@ -225,6 +244,18 @@ class SlauthAccount extends HTMLElement {
       const code = value('totp').trim()
       return this.run(() => this.auth.twoFactor.disable(/^\d{6}$/.test(code) ? { code } : { recoveryCode: code }), 'Two-factor sign-in is off.')
     })
+    on('edit-key', () => edit('key'))
+    on('new-key', () => {
+      const name = value('key-name')
+      const days = value('key-days')
+      const scopes = [...this.shadowRoot.querySelectorAll('[name="scope"]:checked')].map((box) => box.value)
+      return this.run(async () => {
+        const { secret } = await this.auth.apiKeys.create(name, { scopes, expiresInDays: days ? Number(days) : null })
+        this.ui = { ...this.ui, editing: null, newKey: secret }
+      })
+    })
+    on('key-done', () => ((this.ui.newKey = null), this.render()))
+    on('revoke-key', (id) => this.run(() => this.auth.apiKeys.revoke(id)))
     on('revoke', (id) => this.run(() => this.auth.sessions.revoke(id)))
     on('revoke-others', () => this.run(() => this.auth.sessions.revokeOthers(), 'Signed out everywhere else.'))
     on('accept', (id) => this.run(() => this.auth.orgs.accept(id)))

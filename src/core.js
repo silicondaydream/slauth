@@ -1,4 +1,5 @@
 import { createAccess } from './access.js'
+import { createApiKeys } from './api-keys.js'
 import { createChallenge } from './challenge.js'
 import { createEmailCodes } from './email-code.js'
 import { consoleEmail } from './email/console.js'
@@ -10,6 +11,7 @@ import { PasskeyError } from './passkey/webauthn.js'
 import { createPasswords } from './password.js'
 import { createRateLimit } from './rate-limit.js'
 import { accountRoutes } from './routes/account.js'
+import { apiKeyRoutes } from './routes/api-keys.js'
 import { emailRoutes } from './routes/email.js'
 import { oauthRoutes } from './routes/oauth.js'
 import { orgRoutes } from './routes/orgs.js'
@@ -20,12 +22,14 @@ import { createSessions } from './session.js'
 import { createTokens } from './tokens.js'
 import { createTwoFactor } from './two-factor.js'
 import { createUsers, publicUser } from './users.js'
-import { base64Url, json, randomToken, readCookie, serializeCookie, sha256 } from './util.js'
+import { base64Url, hostFromVisitor, json, randomToken, readCookie, serializeCookie, sha256 } from './util.js'
 
 const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const PENDING_SECONDS = 10 * 60
 const PENDING_COOKIE = 'slauth_2fa'
+const SIGNUP_COOKIE = 'slauth_signup'
 let warned = false
+let warnedLinks = false
 
 /**
  * slauth: sign-in for side projects, and for the projects they grow into.
@@ -82,6 +86,7 @@ export function slauth(config) {
   const twoFactorOptions = option(config.twoFactor)
   const tokenOptions = option(config.tokens)
   const orgOptions = option(config.organizations, { allowCreate: true })
+  const apiKeyOptions = option(config.apiKeys)
   const newSignInOptions = option(config.newSignInEmails)
 
   const users = createUsers(store, allow)
@@ -93,6 +98,7 @@ export function slauth(config) {
   const twoFactor = twoFactorOptions ? createTwoFactor({ store, issuer: twoFactorOptions.issuer ?? appName }) : null
   const tokens = tokenOptions ? createTokens({ store, secret, ...tokenOptions }) : null
   const orgs = orgOptions ? createOrgs(store) : null
+  const apiKeys = apiKeyOptions ? createApiKeys({ store, scopes: apiKeyOptions.scopes }) : null
   const newSignIns = newSignInOptions ? createNewSignIns({ store, codes, sessions, accountPage: newSignInOptions.accountPage }) : null
   const oauth = createOAuthFlow({ store, fetch: config.fetch })
   const access = config.access ? createAccess({ teamDomain: config.access.team, audience: config.access.aud, devUser: config.access.devUser, fetch: config.access.fetch }) : null
@@ -147,16 +153,33 @@ export function slauth(config) {
    *   if (user instanceof Response) return user
    *
    * @param {Request} request
-   * @param {{ role?: string | string[] }} [options]  only people with one of these roles
+   * @param {{ role?: string | string[], apiKey?: true | string }} [options]
+   *   role    only people with one of these roles
+   *   apiKey  also take a personal API key: one with this scope, or (true) any
    */
-  async function requireUser(request, { role } = {}) {
-    const found = await user(request)
+  async function requireUser(request, { role, apiKey } = {}) {
+    const key = apiKey ? await keyHolder(request) : null
+    if (key && apiKey !== true && !key.key.scopes.includes(apiKey)) return json({ error: "This API key isn't allowed to do that.", code: 'missing-scope', scope: apiKey }, 403)
+    const found = key ? publicUser(key.user) : await user(request)
     if (!found) return json({ error: 'Please sign in.', code: 'signed-out' }, 401)
-    if (lock && !(await lock.isUnlocked(lockUser(found), request.headers.get('cookie')))) {
+    // The PIN guards a device someone else might pick up; a key has no device to unlock.
+    if (!key && lock && !(await lock.isUnlocked(lockUser(found), request.headers.get('cookie')))) {
       return json({ error: 'Please enter your PIN.', code: 'locked' }, 401)
     }
     if (role && ![role].flat().some((r) => found.roles.includes(r))) return json({ error: "You don't have access to that.", code: 'forbidden' }, 403)
     return found
+  }
+
+  /**
+   * The person and key behind an `Authorization: Bearer sk_…`, or null. Kept out of current()
+   * and user() on purpose: a key only opens the routes that ask for one, so a read-only key
+   * can't reach a route that never heard of scopes.
+   */
+  async function keyHolder(request) {
+    const key = apiKeys && (await apiKeys.read(request))
+    const found = key && (await users.byId(key.userId))
+    if (!found || found.bannedAt || !(await users.allowed(found.email, { method: 'api-key' }))) return null
+    return { user: found, key }
   }
 
   /**
@@ -186,14 +209,14 @@ export function slauth(config) {
    * Every way of signing in ends here: bans, then two-factor, then a session.
    * @returns {Promise<{ kind: 'session', user: object, cookie: string, token: string } | { kind: 'two-factor', cookie: string, token: string } | { kind: 'refused', status: number, code: string, error: string }>}
    */
-  async function complete(found, request, { method }) {
+  async function complete(found, request, { method, userVerified = false }) {
     if (found.bannedAt) return { kind: 'refused', status: 403, code: 'banned', error: "This account can't sign in." }
     const isNew = Boolean(found.isNew)
     if (found.isNew) {
       delete found.isNew
       await emit('signUp', { user: publicUser(found), method, request })
     }
-    if (twoFactor && method !== 'passkey' && (await twoFactor.enabled(found.id))) {
+    if (twoFactor && !(method === 'passkey' && userVerified) && (await twoFactor.enabled(found.id))) {
       const token = randomToken()
       await store.put(`2fa:${base64Url(await sha256(token))}`, { userId: found.id, method, tries: 0, isNew }, { ttl: PENDING_SECONDS })
       return { kind: 'two-factor', token, cookie: serializeCookie(PENDING_COOKIE, token, { maxAge: PENDING_SECONDS, secure: isSecure(request) }) }
@@ -241,6 +264,7 @@ export function slauth(config) {
     passwords,
     twoFactor,
     tokens,
+    apiKeys,
     orgs,
     orgOptions,
     oauth,
@@ -259,21 +283,40 @@ export function slauth(config) {
     noticeSignIn,
     deleteUser,
     pendingCookie: PENDING_COOKIE,
+    signupCookie: SIGNUP_COOKIE,
     /** Where links in emails and provider callbacks point. */
     origin: (url) => (baseUrl ?? url.origin).replace(/\/+$/, ''),
+    /**
+     * Where a sign-in link may point, or null for "don't send one". Such a link signs in
+     * whoever holds it, so its host must be yours, never one the visitor could have put in a
+     * Host header: baseUrl, one of `origins`, or an address the platform vouches for.
+     */
+    linkOrigin(request, url) {
+      if (baseUrl) return app.origin(url)
+      if (origins) return [origins].flat().includes(url.origin) ? url.origin : [origins].flat()[0]
+      const selfServed = hostFromVisitor.has(request) || 'Bun' in globalThis || 'Deno' in globalThis
+      if (!selfServed || /^(localhost|.+\.localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)) return url.origin
+      if (!warnedLinks) {
+        warnedLinks = true
+        console.warn("slauth: set `baseUrl` to send magic links. This server can't tell its real address from the request, so emails have the code only.")
+      }
+      return null
+    },
     /** The signed-in user and session, or a 401 to return. */
     async signedIn(request) {
       return (await current(request)) ?? json({ error: 'Please sign in.', code: 'signed-out' }, 401)
     },
     /** True when the session started recently enough for something sensitive. */
     fresh(session) {
+      // Support staff seeing what a user sees don't get to add ways in, or delete the account.
+      if (session?.impersonatorId) return false
       return freshMinutes === false || (session != null && Date.now() - session.createdAt < freshMinutes * 60_000)
     },
     reauth: () => json({ error: 'Please sign in again to do that.', code: 'reauth-required' }, 403),
     secure: isSecure,
   }
 
-  const routers = [emailRoutes(app), accountRoutes(app), passkeyRoutes(app), oauthRoutes(app), passwordRoutes(app), twoFactorRoutes(app), orgRoutes(app)]
+  const routers = [emailRoutes(app), accountRoutes(app), passkeyRoutes(app), oauthRoutes(app), passwordRoutes(app), twoFactorRoutes(app), orgRoutes(app), apiKeyRoutes(app)]
 
   /** Every route under basePath. Returns a 404 for anything else, so it's safe to call for any request. */
   async function handle(request) {
@@ -282,7 +325,7 @@ export function slauth(config) {
     const route = url.pathname.slice(prefix.length + 1)
     const method = request.method
 
-    if (UNSAFE.has(method)) {
+    if (UNSAFE.has(method) && !(method === 'POST' && app.takesForm({ route, request }))) {
       const refused = checkSameSite(request, url, origins)
       if (refused) return refused
     }
@@ -327,6 +370,8 @@ export function slauth(config) {
     const found = await users.byId(id)
     if (!found) return false
     await sessions.revokeAll(id)
+    // Even with apiKeys off now, there may be some from before.
+    await (apiKeys ?? createApiKeys({ store })).revokeAll(id)
     for (const pk of (await store.get(`passkeys:${id}`)) ?? []) await store.delete(`passkey:${pk}`)
     await store.delete(`passkeys:${id}`)
     for (const key of (await store.get(`accounts:${id}`)) ?? []) await store.delete(`account:${key}`)
@@ -411,6 +456,19 @@ export function slauth(config) {
     },
 
     passwords: passwords && { set: passwords.set, remove: passwords.remove, has: passwords.has, hash: passwords.hash },
+    apiKeys: apiKeys && {
+      create: apiKeys.create,
+      list: apiKeys.list,
+      revoke: apiKeys.revoke,
+      revokeAll: apiKeys.revokeAll,
+      /** The person and key behind a request, or null. requireUser(request, { apiKey }) is usually simpler. */
+      async read(request) {
+        const holder = await keyHolder(request)
+        if (!holder) return null
+        const { id, name, scopes } = holder.key
+        return { user: publicUser(holder.user), key: { id, name, scopes } }
+      },
+    },
     twoFactor: twoFactor && { enabled: twoFactor.enabled, disable: twoFactor.disable },
     orgs: orgs && {
       create: (details, ownerId) => orgs.create(details, ownerId),

@@ -1,4 +1,4 @@
-import { page } from './d1.js'
+import { incrementSql, page } from './d1.js'
 
 /**
  * libSQL and Turso, through @libsql/client (or anything with the same
@@ -43,6 +43,12 @@ export function libsql(db, { table = 'slauth_kv' } = {}) {
     async delete(key) {
       await init()
       await run(`DELETE FROM ${table} WHERE key = ?`, [key])
+    },
+    async increment(key, { ttl }) {
+      await init()
+      const now = Date.now()
+      const [row] = await run(incrementSql(table), [key, now + ttl * 1000, now, now])
+      return Number(row.value)
     },
     async list(prefix, { limit = 100, cursor } = {}) {
       await init()

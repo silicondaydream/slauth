@@ -2,8 +2,39 @@
 
 ## Unreleased (2.1)
 
+### Security
+
+From a review of all of `src/`. **Please upgrade**: 2.0.0 has every one of these.
+
+- **Password sign-up**: a password is now saved only for the browser (or app) that chose it.
+  Before, someone else could start a sign-up with your address and have their password saved
+  when you used the emailed code. Affects apps with `passwords` on.
+- **`<slauth-sign-in>`** only follows `?redirect=` in the page address to a path on your site.
+  Affects pages that don't set the element's `redirect` attribute.
+- **Redirects**: `redirect` parameters with tabs or dot segments could still lead off the site.
+- **Magic links on plain Node** need [`baseUrl`](https://slauth.dev/docs/configuration/#baseurl)
+  (or `origins`): the address in a request can be made up. Without it, emails have the code only.
+- **Guessing limits** now count guesses sent in parallel (stores can do this in one step with
+  the new optional `increment()`), and cover more places: `email/verify` per IP, 20 wrong
+  codes per address an hour, 10 wrong two-factor codes per person in 15 minutes wherever
+  they're asked for, the current password when changing it, and the current PIN in lock settings.
+- **Passkeys and two-factor**: a passkey used without a face, fingerprint or PIN check no
+  longer skips the two-factor code.
+- Impersonated sessions (`impersonatorId`) can't add ways into an account or delete it, other
+  sites can't start linking a provider, invitations are limited to 30 an hour per person,
+  names can't add lines to an email's subject, and IPv6 visitors are limited by network (/64).
+
 ### New
 
+- **Sign in with Apple** (`apple({ clientId, teamId, keyId, privateKey })` from
+  `slauthjs/providers`). The signed client secret, Apple's cross-site form post and the
+  ID-token checks are taken care of. Custom providers get the same with `clientSecret` as a
+  function, `formPost` and `nonce`.
+- **Personal API keys** (`apiKeys`): named, scoped, expiring `sk_…` keys for people's scripts
+  and agents, made and revoked in `<slauth-account>`. A key only opens routes that ask for one:
+  `auth.requireUser(request, { apiKey: 'notes:read' })`. New routes `api-keys` and
+  `api-keys/revoke`, error code `missing-scope`, `allow` method `api-key`, server API
+  `auth.apiKeys`, and storage keys `apikey:<id>`, `apikeys:<userId>` and `apikey-used:<id>`.
 - **Postgres store** (`slauthjs/stores/postgres`): Neon, Supabase, Hyperdrive or any
   Postgres. Takes a node-postgres `Pool`/`Client`, PGlite, Neon's serverless driver,
   postgres.js, or a `(text, params) => rows` function. Makes its own `slauth_kv` table.
@@ -30,6 +61,17 @@
   removing someone or deleting the org takes effect at once.
 - **libSQL store** (`slauthjs/stores/libsql`): Turso and other libSQL databases through
   `@libsql/client`.
+
+### Changed
+
+- A provider that can't be reached, or answers with something that doesn't check out, now
+  sends people back with `oauth-failed` instead of showing a JSON error.
+- Storage keys: guess counters moved to `tries:…` and `wrong:…` (from `pwfail:<email>` and a
+  field in `code:<email>`), and `signup:` is keyed by a token. They all live an hour at most, so
+  there's nothing to migrate. Someone halfway through a password sign-up during the upgrade
+  is signed in without a password, and can set one.
+- Your own password sign-up form on `X-Slauth-Transport: bearer` without `createClient()`: send
+  the `signupToken` from `password/signup` along to `email/verify`.
 
 ## 2.0.0
 

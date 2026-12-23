@@ -112,10 +112,12 @@ export function orgRoutes(app) {
       const email = normalizeEmail(input.email)
       const inviteRole = input.role ?? 'member'
       if (!validEmail(email)) return json({ error: "That doesn't look like an email address.", code: 'bad-email' }, 400)
-      if (!ROLE.test(inviteRole)) return json({ error: 'Roles are letters, digits, dashes and underscores.', code: 'bad-request' }, 400)
+      if (typeof inviteRole !== 'string' || !ROLE.test(inviteRole)) return json({ error: 'Roles are letters, digits, dashes and underscores.', code: 'bad-request' }, 400)
       if (inviteRole === 'owner' && role !== 'owner') return forbidden()
       const existing = await users.byEmail(email)
       if (existing && (await orgs.role(orgId, existing.id))) return json({ error: "They're already a member.", code: 'already-member' }, 409)
+      const wait = await app.limits.check('orgs/invite', request, user.id)
+      if (wait) return json({ error: `That's a lot of invitations. Please wait ${wait}s.`, code: 'slow-down', retryAfter: wait }, 429)
       const invite = await orgs.invite(orgId, email, inviteRole, user.id)
       const link = `${app.origin(url)}${withParams(app.orgOptions.invitePage ?? app.signInPage ?? '/', { slauth_invite: invite.id })}`
       await app.codes.send({ kind: 'invite', to: email, link, orgName: org.name, inviter: user.name ?? user.email })
